@@ -1,0 +1,26 @@
+# Assistente de Manutenção Industrial — dependências
+# Instalar com: pip install -r requirements.txt
+
+# Interface web
+streamlit>=1.32.0
+
+# Banco vetorial e busca por similaridade
+numpy>=1.24.0
+scikit-learn>=1.3.0
+faiss-cpu>=1.7.4          # opcional: substitui a busca numpy por FAISS (mais rápido)
+
+# Modelo de embedding recomendado (produção)
+sentence-transformers>=2.5.0
+torch>=2.0.0              # backend do sentence-transformers
+
+# Manipulação de dados
+pandas>=2.0.0
+openpyxl>=3.1.0
+
+# NLP em português (stopwords estendidas — opcional)
+nltk>=3.8.1
+# Após instalar: python -m nltk.downloader stopwords
+
+# spaCy PT-BR (tokenização avançada — opcional)
+# spacy>=3.7.0
+# Após instalar: python -m spacy download pt_core_news_sm

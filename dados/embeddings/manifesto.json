@@ -1,0 +1,9 @@
+{
+  "backend": "sbert:sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+  "dimensoes": 384,
+  "n_registros": 52,
+  "arquivos": {
+    "vetores": "embeddings.npy",
+    "metadados": "metadados.json"
+  }
+}
