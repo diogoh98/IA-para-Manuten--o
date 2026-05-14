@@ -23,7 +23,8 @@ import sys
 import json
 import logging
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, date, timedelta
+import calendar
 
 import streamlit as st
 
@@ -718,6 +719,388 @@ def render_form_registro(assistente):
 # MAIN
 # ─────────────────────────────────────────────────────────────────────────────
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Aba Gestor
+# ─────────────────────────────────────────────────────────────────────────────
+
+def render_aba_gestor(assistente):
+    """Renderiza a aba de gestão com relatórios semanal e mensal."""
+    try:
+        from gestor import (carregar_registros, filtrar_periodo,
+                            periodo_semanal, periodo_mensal,
+                            calcular_kpis, calcular_alertas,
+                            calcular_comparativo, exportar_base_completa,
+                            gerar_excel, gerar_pdf)
+    except ImportError as e:
+        st.error(f"Módulo gestor.py não encontrado: {e}")
+        return
+
+    st.markdown("""
+    <div style='background:linear-gradient(135deg,#1F3864,#2E75B6);
+                border-radius:8px;padding:20px 24px;margin-bottom:24px'>
+      <div style='font-family:IBM Plex Mono,monospace;font-size:0.75rem;
+                  color:#93c5fd;letter-spacing:0.12em;margin-bottom:6px'>
+        PAINEL DE GESTÃO
+      </div>
+      <div style='font-size:1.3rem;font-weight:700;color:#ffffff'>
+        📊 Relatórios de Manutenção
+      </div>
+      <div style='font-size:0.85rem;color:#bfdbfe;margin-top:4px'>
+        Relatórios semanais e mensais · Alertas de equipamentos críticos · Exportação completa
+      </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    registros = carregar_registros()
+    if not registros:
+        st.warning("Banco de dados vazio. Execute o pipeline de pré-processamento primeiro.")
+        return
+
+    # ── PAINEL DE ALERTAS ─────────────────────────────────────────────────
+    st.markdown("### 🚨 Alertas de Equipamentos Críticos")
+    col_lim1, col_lim2 = st.columns(2)
+    with col_lim1:
+        limite_falhas = st.number_input(
+            "Limite de falhas (por período):", min_value=1, max_value=10,
+            value=3, step=1, key="alerta_limite_falhas",
+            help="Dispara alerta quando um equipamento ultrapassa este número de falhas nos últimos 30 dias"
+        )
+    with col_lim2:
+        limite_dias = st.number_input(
+            "Janela de análise (dias):", min_value=7, max_value=90,
+            value=30, step=7, key="alerta_limite_dias"
+        )
+
+    alertas = calcular_alertas(registros,
+                               limite_falhas=int(limite_falhas),
+                               limite_dias=int(limite_dias))
+
+    if not alertas:
+        st.success("✅ Nenhum equipamento crítico detectado com os parâmetros configurados.")
+    else:
+        criticos = [a for a in alertas if a["nivel"] == "CRÍTICO"]
+        atencoes = [a for a in alertas if a["nivel"] == "ATENÇÃO"]
+        st.caption(f"{len(alertas)} alertas · {len(criticos)} críticos · {len(atencoes)} atenções")
+
+        for alerta in alertas:
+            cor   = "#ef4444" if alerta["nivel"] == "CRÍTICO" else "#eab308"
+            icone = "🔴" if alerta["nivel"] == "CRÍTICO" else "🟡"
+            st.markdown(f"""
+            <div style='border-left:4px solid {cor};background:rgba(0,0,0,0.2);
+                        border-radius:0 6px 6px 0;padding:10px 14px;margin-bottom:8px'>
+              <div style='display:flex;justify-content:space-between;align-items:center'>
+                <span style='font-weight:700;color:{cor};font-size:0.85rem'>
+                  {icone} {alerta["nivel"]} — {alerta["equipamento"]}
+                </span>
+                <span style='font-family:IBM Plex Mono,monospace;font-size:0.68rem;color:#8892a4'>
+                  última ocorrência: {alerta["ultima_data"]}
+                </span>
+              </div>
+              <div style='color:#cbd5e1;font-size:0.8rem;margin-top:4px'>
+                <strong style='color:#94a3b8'>{alerta["tipo"]}</strong>
+                &nbsp;·&nbsp;{alerta["descricao"]}
+              </div>
+            </div>
+            """, unsafe_allow_html=True)
+
+    st.markdown("---")
+
+    # ── EXPORTAR BASE COMPLETA ────────────────────────────────────────────
+    st.markdown("### 📦 Exportar Base Completa")
+    col_exp1, col_exp2 = st.columns([3, 1])
+    with col_exp1:
+        st.caption(f"Exporta todos os {len(registros)} registros do banco em Excel formatado "
+                   f"com filtros automáticos e formatação por severidade.")
+    with col_exp2:
+        if st.button("⬇ Exportar Tudo", use_container_width=True, key="btn_exportar_base"):
+            with st.spinner("Gerando arquivo..."):
+                xlsx_base = exportar_base_completa(registros)
+            st.download_button(
+                label=f"📥 Baixar base_completa_{date.today().strftime('%Y%m%d')}.xlsx",
+                data=xlsx_base,
+                file_name=f"base_completa_{date.today().strftime('%Y%m%d')}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                key="btn_download_base"
+            )
+
+    st.markdown("---")
+
+    # ── CONFIGURAÇÃO DE AGENDA ────────────────────────────────────────────
+    st.markdown("### ⚙ Configuração de Agenda")
+    col1, col2 = st.columns(2)
+    with col1:
+        st.markdown("**Relatório Semanal**")
+        dia_semana = st.selectbox(
+            "Gerar toda:", ["Segunda-feira","Terça-feira","Quarta-feira",
+                            "Quinta-feira","Sexta-feira","Sábado","Domingo"],
+            index=1, key="gest_dia_semana"
+        )
+        hoje = date.today()
+        idx  = ["Segunda-feira","Terça-feira","Quarta-feira",
+                 "Quinta-feira","Sexta-feira","Sábado","Domingo"].index(dia_semana)
+        dias_ate = (idx - hoje.weekday()) % 7
+        prox = hoje + timedelta(days=dias_ate if dias_ate > 0 else 7)
+        st.caption(f"📅 Próximo: **{prox.strftime('%d/%m/%Y')}** ({dia_semana})")
+
+    with col2:
+        st.markdown("**Relatório Mensal**")
+        dia_mes = st.number_input("Gerar todo dia:", min_value=1, max_value=28,
+                                  value=5, step=1, key="gest_dia_mes")
+        mes_hoje = hoje.month; ano_hoje = hoje.year
+        if hoje.day > dia_mes:
+            prox_mes = date(ano_hoje + (1 if mes_hoje == 12 else 0),
+                            1 if mes_hoje == 12 else mes_hoje + 1, dia_mes)
+        else:
+            prox_mes = date(ano_hoje, mes_hoje, dia_mes)
+        st.caption(f"📅 Próximo: **{prox_mes.strftime('%d/%m/%Y')}** (dia {dia_mes} do mês)")
+
+    st.markdown("---")
+
+    # ── RELATÓRIO SEMANAL ─────────────────────────────────────────────────
+    st.markdown("### 📋 Relatório Semanal")
+    col_s1, col_s2 = st.columns([2, 1])
+    with col_s1:
+        semana_ref = st.date_input("Semana de referência:", value=date.today(),
+                                   key="gest_semana_ref")
+    with col_s2:
+        st.markdown("<br>", unsafe_allow_html=True)
+        gerar_sem = st.button("⚡ Gerar Semanal", type="primary",
+                              use_container_width=True, key="btn_semanal")
+
+    inicio_sem, fim_sem = periodo_semanal(semana_ref)
+    dias_sem = (fim_sem - inicio_sem).days + 1
+    st.caption(f"Período: {inicio_sem.strftime('%d/%m/%Y')} a {fim_sem.strftime('%d/%m/%Y')} (Seg → Dom)")
+
+    if gerar_sem:
+        with st.spinner("Calculando métricas semanais..."):
+            regs_sem = filtrar_periodo(registros, inicio_sem, fim_sem)
+            kpis_sem = calcular_kpis(regs_sem, horas_periodo=dias_sem * 24)
+            kpis_sem["_registros_raw"] = regs_sem
+            periodo_str  = f"{inicio_sem.strftime('%d/%m/%Y')} a {fim_sem.strftime('%d/%m/%Y')}"
+            titulo       = "Relatório Semanal de Manutenção"
+
+        if kpis_sem["total_os"] == 0:
+            st.info("Nenhuma OS registrada nesta semana.")
+        else:
+            mc1, mc2, mc3, mc4 = st.columns(4)
+            mc1.metric("OS no Período",     kpis_sem["total_os"])
+            mc2.metric("Horas de Parada",   f"{kpis_sem['total_horas_parada']}h")
+            mc3.metric("Disponib. Média",   f"{kpis_sem['disponibilidade_media']}%")
+            mc4.metric("Severidade Alta",   kpis_sem["por_severidade"].get("Alta", 0))
+
+            # Disponibilidade por equipamento
+            if kpis_sem["disponibilidade"]:
+                with st.expander("📊 Disponibilidade por Equipamento (ISO 22400)"):
+                    for equip, disp in sorted(kpis_sem["disponibilidade"].items(),
+                                              key=lambda x: x[1]):
+                        cor_d = "#22c55e" if disp >= 95 else ("#eab308" if disp >= 90 else "#ef4444")
+                        st.markdown(f"""
+                        <div style='display:flex;align-items:center;gap:12px;margin-bottom:8px'>
+                          <span style='width:180px;font-size:0.8rem;color:#e8ecf0'>{equip}</span>
+                          <div style='flex:1;background:#1a2035;border-radius:4px;height:16px'>
+                            <div style='width:{disp:.0f}%;background:{cor_d};height:100%;
+                                        border-radius:4px;transition:width 0.3s'></div>
+                          </div>
+                          <span style='width:55px;font-weight:700;color:{cor_d};
+                                       font-size:0.82rem;text-align:right'>{disp:.1f}%</span>
+                        </div>
+                        """, unsafe_allow_html=True)
+
+            with st.spinner("Gerando arquivos..."):
+                xlsx_sem = gerar_excel(kpis_sem, titulo, periodo_str, "semanal")
+                pdf_sem  = gerar_pdf(kpis_sem,  titulo, periodo_str, "semanal")
+
+            nome_base = f"relatorio_semanal_{inicio_sem.strftime('%Y%m%d')}"
+            col_d1, col_d2 = st.columns(2)
+            with col_d1:
+                st.download_button("📥 Baixar Excel (.xlsx)", data=xlsx_sem,
+                    file_name=f"{nome_base}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True)
+            with col_d2:
+                st.download_button("📄 Baixar PDF (.pdf)", data=pdf_sem,
+                    file_name=f"{nome_base}.pdf", mime="application/pdf",
+                    use_container_width=True)
+
+            with st.expander(f"👁 Preview — {kpis_sem['total_os']} OS da semana"):
+                for r in sorted(regs_sem, key=lambda x: str(x.get("data","")), reverse=True):
+                    try:
+                        h = float(str(r.get("tempo_parado", 0) or 0))
+                    except Exception:
+                        h = 0.0
+                    sev = r.get("severidade", "")
+                    cor_sev = "#ef4444" if sev=="Alta" else ("#eab308" if sev=="Média" else "#22c55e")
+                    st.markdown(f"""
+                    <div style='border-left:3px solid {cor_sev};padding:8px 12px;
+                                margin-bottom:8px;background:#1a2035;border-radius:0 4px 4px 0'>
+                      <span style='font-family:IBM Plex Mono,monospace;font-size:0.7rem;color:#8892a4'>
+                        {str(r.get("data",""))[:10]}  ·  {r.get("id","")}
+                      </span>
+                      <span style='margin-left:12px;font-size:0.75rem;font-weight:600;color:{cor_sev}'>
+                        {sev}
+                      </span><br>
+                      <span style='font-size:0.82rem;color:#e8ecf0'>
+                        {r.get("equipamento","")}  —  {r.get("tipo_falha","")}
+                      </span><br>
+                      <span style='font-size:0.78rem;color:#8892a4'>
+                        ⏱ {h:.1f}h parado  ·  👤 {r.get("tecnico","")}
+                      </span>
+                    </div>
+                    """, unsafe_allow_html=True)
+
+    st.markdown("---")
+
+    # ── RELATÓRIO MENSAL ──────────────────────────────────────────────────
+    st.markdown("### 📊 Relatório Mensal")
+    meses = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho",
+             "Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"]
+    col_m1, col_m2, col_m3 = st.columns([1, 1, 1])
+    with col_m1:
+        mes_sel = st.selectbox("Mês:", meses, index=date.today().month - 1, key="gest_mes")
+    with col_m2:
+        ano_sel = st.number_input("Ano:", min_value=2020, max_value=2030,
+                                  value=date.today().year, step=1, key="gest_ano")
+    with col_m3:
+        st.markdown("<br>", unsafe_allow_html=True)
+        gerar_men = st.button("⚡ Gerar Mensal", type="primary",
+                              use_container_width=True, key="btn_mensal")
+
+    mes_idx = meses.index(mes_sel) + 1
+    inicio_men, fim_men = periodo_mensal(int(ano_sel), mes_idx)
+    dias_men = (fim_men - inicio_men).days + 1
+    st.caption(f"Período: {inicio_men.strftime('%d/%m/%Y')} a {fim_men.strftime('%d/%m/%Y')}")
+
+    if gerar_men:
+        with st.spinner("Calculando métricas mensais e comparativo..."):
+            regs_men = filtrar_periodo(registros, inicio_men, fim_men)
+            kpis_men = calcular_kpis(regs_men, horas_periodo=dias_men * 24)
+            kpis_men["_registros_raw"] = regs_men
+            periodo_str_m = f"{mes_sel} de {ano_sel}"
+            titulo_m      = f"Relatório Mensal de Manutenção — {periodo_str_m}"
+            comp          = calcular_comparativo(registros, int(ano_sel), mes_idx)
+
+        if kpis_men["total_os"] == 0:
+            st.info(f"Nenhuma OS registrada em {mes_sel}/{ano_sel}.")
+        else:
+            # ── KPIs com deltas ───────────────────────────────────────────
+            def fmt_delta(d):
+                if d is None: return None
+                return f"{'+' if d > 0 else ''}{d:.1f}%"
+
+            deltas = comp["deltas"]
+            mc1, mc2, mc3, mc4 = st.columns(4)
+            mc1.metric("OS no Mês",         kpis_men["total_os"],
+                       fmt_delta(deltas["total_os"]))
+            mc2.metric("Horas de Parada",   f"{kpis_men['total_horas_parada']}h",
+                       fmt_delta(deltas["total_horas_parada"]))
+            mc3.metric("Disponib. Média",   f"{kpis_men['disponibilidade_media']}%",
+                       fmt_delta(deltas["disponibilidade"]))
+            mc4.metric("Técnico Destaque",  kpis_men["tecnico_top"])
+
+            # ── Comparativo mês a mês ─────────────────────────────────────
+            with st.expander(f"📈 Comparativo: {comp['nome_mes_atual']} vs {comp['nome_mes_anterior']}"):
+                kpis_ant = comp["kpis_anterior"]
+                linhas_comp = [
+                    ("Total de OS",        kpis_men["total_os"],           kpis_ant["total_os"],          "",   True),
+                    ("Horas de Parada",    kpis_men["total_horas_parada"], kpis_ant["total_horas_parada"], "h",  True),
+                    ("Disponib. Média",    kpis_men["disponibilidade_media"], kpis_ant["disponibilidade_media"], "%", False),
+                    ("Severidade Alta",    kpis_men["por_severidade"].get("Alta",0), kpis_ant["por_severidade"].get("Alta",0), "", True),
+                ]
+                for label, val_at, val_ant, unid, menor_melhor in linhas_comp:
+                    try:
+                        delta_v = ((val_at - val_ant) / val_ant * 100) if val_ant else None
+                    except Exception:
+                        delta_v = None
+
+                    if delta_v is None:
+                        cor_delta = "#8892a4"; icone_delta = "→"
+                    elif (delta_v > 0 and menor_melhor) or (delta_v < 0 and not menor_melhor):
+                        cor_delta = "#ef4444"; icone_delta = "▲"
+                    elif delta_v == 0:
+                        cor_delta = "#8892a4"; icone_delta = "→"
+                    else:
+                        cor_delta = "#22c55e"; icone_delta = "▼"
+
+                    delta_str = f"{icone_delta} {abs(delta_v):.1f}%" if delta_v is not None else "—"
+                    st.markdown(f"""
+                    <div style='display:flex;justify-content:space-between;align-items:center;
+                                padding:8px 12px;margin-bottom:6px;background:#1a2035;border-radius:6px'>
+                      <span style='color:#94a3b8;font-size:0.82rem;width:160px'>{label}</span>
+                      <span style='color:#8892a4;font-size:0.82rem;width:80px;text-align:center'>
+                        {val_ant}{unid}
+                      </span>
+                      <span style='color:#e8ecf0;font-size:0.9rem;font-weight:700;width:80px;text-align:center'>
+                        {val_at}{unid}
+                      </span>
+                      <span style='color:{cor_delta};font-weight:700;font-size:0.82rem;width:80px;text-align:right'>
+                        {delta_str}
+                      </span>
+                    </div>
+                    """, unsafe_allow_html=True)
+                st.caption(f"Anterior: {comp['periodo_anterior']}  ·  Atual: {comp['periodo_atual']}")
+
+            # ── Disponibilidade por equipamento ───────────────────────────
+            with st.expander("📊 Disponibilidade por Equipamento (ISO 22400)"):
+                for equip, disp in sorted(kpis_men["disponibilidade"].items(),
+                                          key=lambda x: x[1]):
+                    cor_d = "#22c55e" if disp >= 95 else ("#eab308" if disp >= 90 else "#ef4444")
+                    st.markdown(f"""
+                    <div style='display:flex;align-items:center;gap:12px;margin-bottom:8px'>
+                      <span style='width:200px;font-size:0.8rem;color:#e8ecf0'>{equip}</span>
+                      <div style='flex:1;background:#1a2035;border-radius:4px;height:16px'>
+                        <div style='width:{disp:.0f}%;background:{cor_d};height:100%;border-radius:4px'></div>
+                      </div>
+                      <span style='width:55px;font-weight:700;color:{cor_d};font-size:0.82rem;text-align:right'>
+                        {disp:.1f}%
+                      </span>
+                    </div>
+                    """, unsafe_allow_html=True)
+                st.caption("Meta industrial padrão: ≥ 95%  ·  Crítico: < 90%  (ISO 22400)")
+
+            # ── KPIs por tipo e MTBF ──────────────────────────────────────
+            with st.expander("📈 KPIs Detalhados do Mês"):
+                st.markdown("**Distribuição por tipo de falha:**")
+                for tipo, dados in sorted(kpis_men["por_tipo"].items(),
+                                          key=lambda x: x[1]["os"], reverse=True):
+                    pct = dados["os"] / kpis_men["total_os"] * 100
+                    st.markdown(f"""
+                    <div style='display:flex;align-items:center;gap:10px;margin-bottom:6px'>
+                      <span style='width:140px;font-size:0.8rem;color:#e8ecf0'>{tipo}</span>
+                      <div style='flex:1;background:#1a2035;border-radius:4px;height:14px'>
+                        <div style='width:{pct:.0f}%;background:#2E75B6;height:100%;border-radius:4px'></div>
+                      </div>
+                      <span style='width:80px;font-size:0.75rem;color:#8892a4;text-align:right'>
+                        {dados['os']} OS ({pct:.0f}%)
+                      </span>
+                    </div>
+                    """, unsafe_allow_html=True)
+
+                if kpis_men["mtbf"]:
+                    st.markdown("**MTBF por equipamento:**")
+                    for equip, dias in sorted(kpis_men["mtbf"].items(), key=lambda x: x[1]):
+                        status = "🟢 Estável" if dias >= 30 else ("🟡 Atenção" if dias >= 14 else "🔴 Crítico")
+                        st.markdown(f"`{equip}` — **{dias} dias** entre falhas  {status}")
+
+            with st.spinner("Gerando arquivos..."):
+                xlsx_men = gerar_excel(kpis_men, titulo_m, periodo_str_m, "mensal")
+                pdf_men  = gerar_pdf(kpis_men,  titulo_m, periodo_str_m, "mensal")
+
+            nome_base_m = f"relatorio_mensal_{ano_sel}{mes_idx:02d}"
+            col_d1, col_d2 = st.columns(2)
+            with col_d1:
+                st.download_button("📥 Baixar Excel (.xlsx)", data=xlsx_men,
+                    file_name=f"{nome_base_m}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True)
+            with col_d2:
+                st.download_button("📄 Baixar PDF (.pdf)", data=pdf_men,
+                    file_name=f"{nome_base_m}.pdf", mime="application/pdf",
+                    use_container_width=True)
+
+
+
 def main():
     # Inicialização do estado da sessão
     if "historico" not in st.session_state:
@@ -752,136 +1135,136 @@ def main():
     </div>
     """, unsafe_allow_html=True)
 
-    # ── Campo de consulta ─────────────────────────────────────────────────
-    st.markdown('<div class="search-label">▸ DESCREVA O PROBLEMA</div>',
-                unsafe_allow_html=True)
+    # ── Abas principais ───────────────────────────────────────────────────
+    aba_busca, aba_gestor = st.tabs(["🔍  Busca e Diagnóstico", "📊  Gestor"])
 
-    col_input, col_btn = st.columns([5, 1])
-    with col_input:
-        consulta = st.text_area(
-            label="consulta",
-            label_visibility="collapsed",
-            placeholder=(
-                "Ex: motor elétrico não parte após energização, led de falha aceso no painel...\n"
-                "Seja específico — inclua sintomas, medições e contexto operacional."
-            ),
-            height=100,
-            key="consulta_input",
-        )
-    with col_btn:
-        st.markdown("<br>", unsafe_allow_html=True)
-        buscar = st.button("🔍  BUSCAR", type="primary", use_container_width=True)
+    with aba_busca:
+        st.markdown('<div class="search-label">▸ DESCREVA O PROBLEMA</div>',
+                    unsafe_allow_html=True)
 
-    # ── Processamento da consulta ─────────────────────────────────────────
-    if buscar:
-        if not consulta.strip():
-            st.warning("Digite uma descrição do problema antes de buscar.")
-        else:
-            filtro_t = None if filtro_tipo == "Todos" else filtro_tipo
-            filtro_s = None if filtro_sev  == "Todas" else filtro_sev
-
-            with st.spinner("Consultando banco de conhecimento..."):
-                resposta = assistente.consultar(
-                    texto=consulta,
-                    top_k=top_k,
-                    filtro_tipo_falha=filtro_t,
-                    filtro_severidade=filtro_s,
-                )
-
-            st.session_state["ultima_resposta"] = resposta
-            # Salva no histórico (últimas 10 consultas)
-            st.session_state["historico"].insert(0, {
-                "consulta":   consulta[:80] + ("..." if len(consulta) > 80 else ""),
-                "timestamp":  datetime.now().strftime("%H:%M"),
-                "resultados": resposta.total_encontrados,
-                "melhor_pct": resposta.melhor_resultado().confianca_pct
-                              if resposta.melhor_resultado() else 0,
-            })
-            st.session_state["historico"] = st.session_state["historico"][:10]
-
-    # ── Exibição de resultados ────────────────────────────────────────────
-    resposta = st.session_state.get("ultima_resposta")
-
-    if resposta is None:
-        # Estado inicial — nenhuma busca ainda
-        st.markdown("""
-        <div class="empty-state">
-          <div class="icon">🔧</div>
-          <p>DESCREVA O PROBLEMA ACIMA PARA INICIAR A BUSCA</p>
-          <p style="margin-top:8px;font-size:0.72rem;color:#4a5568">
-            O sistema irá comparar com todos os casos históricos<br>
-            e retornar as soluções mais similares ordenadas por confiança.
-          </p>
-        </div>
-        """, unsafe_allow_html=True)
-
-    else:
-        # Aviso de confiança
-        if resposta.aviso:
-            nivel = "moderado" if "moderada" in resposta.aviso else \
-                    ("baixo"   if "baixa"    in resposta.aviso else "nenhum")
-            st.markdown(
-                f'<div class="aviso-box aviso-{nivel}">{resposta.aviso}</div>',
-                unsafe_allow_html=True
+        col_input, col_btn = st.columns([5, 1])
+        with col_input:
+            consulta = st.text_area(
+                label="consulta",
+                label_visibility="collapsed",
+                placeholder=(
+                    "Ex: motor elétrico não parte após energização, led de falha aceso no painel...\n"
+                    "Seja específico — inclua sintomas, medições e contexto operacional."
+                ),
+                height=100,
+                key="consulta_input",
             )
+        with col_btn:
+            st.markdown("<br>", unsafe_allow_html=True)
+            buscar = st.button("🔍  BUSCAR", type="primary", use_container_width=True)
 
-        # Cabeçalho dos resultados
-        if resposta.total_encontrados > 0:
-            filtros_str = ""
-            if resposta.filtros_aplicados:
-                pares = [f"{k}: {v}" for k, v in resposta.filtros_aplicados.items()]
-                filtros_str = f" · Filtros: {' | '.join(pares)}"
+        # ── Processamento da consulta ─────────────────────────────────────
+        if buscar:
+            if not consulta.strip():
+                st.warning("Digite uma descrição do problema antes de buscar.")
+            else:
+                filtro_t = None if filtro_tipo == "Todos" else filtro_tipo
+                filtro_s = None if filtro_sev  == "Todas" else filtro_sev
 
-            st.markdown(f"""
-            <div style='font-family:IBM Plex Mono,monospace;font-size:0.7rem;
-                        color:#8892a4;margin-bottom:18px;letter-spacing:0.06em'>
-              {resposta.total_encontrados} resultado(s) encontrado(s){filtros_str}
-            </div>
-            """, unsafe_allow_html=True)
+                with st.spinner("Consultando banco de conhecimento..."):
+                    resposta = assistente.consultar(
+                        texto=consulta,
+                        top_k=top_k,
+                        filtro_tipo_falha=filtro_t,
+                        filtro_severidade=filtro_s,
+                    )
 
-            # Cards
-            for r in resposta.resultados:
-                _render_card(r, r.rank)
+                st.session_state["ultima_resposta"] = resposta
+                st.session_state["historico"].insert(0, {
+                    "consulta":   consulta[:80] + ("..." if len(consulta) > 80 else ""),
+                    "timestamp":  datetime.now().strftime("%H:%M"),
+                    "resultados": resposta.total_encontrados,
+                    "melhor_pct": resposta.melhor_resultado().confianca_pct
+                                  if resposta.melhor_resultado() else 0,
+                })
+                st.session_state["historico"] = st.session_state["historico"][:10]
 
-            # Exportar JSON
-            with st.expander("📄 Ver resposta completa em JSON"):
-                st.json(resposta.para_dict())
+        # ── Exibição de resultados ────────────────────────────────────────
+        resposta = st.session_state.get("ultima_resposta")
 
-        else:
+        if resposta is None:
             st.markdown("""
             <div class="empty-state">
-              <div class="icon">🔍</div>
-              <p>NENHUM CASO ENCONTRADO COM OS FILTROS APLICADOS</p>
+              <div class="icon">🔧</div>
+              <p>DESCREVA O PROBLEMA ACIMA PARA INICIAR A BUSCA</p>
               <p style="margin-top:8px;font-size:0.72rem;color:#4a5568">
-                Tente remover os filtros ou reformular a descrição do problema.
+                O sistema irá comparar com todos os casos históricos<br>
+                e retornar as soluções mais similares ordenadas por confiança.
               </p>
             </div>
             """, unsafe_allow_html=True)
 
-    # ── Formulário de registro ────────────────────────────────────────────
-    if st.session_state.get("mostrar_form"):
-        render_form_registro(assistente)
+        else:
+            if resposta.aviso:
+                nivel = "moderado" if "moderada" in resposta.aviso else \
+                        ("baixo"   if "baixa"    in resposta.aviso else "nenhum")
+                st.markdown(
+                    f'<div class="aviso-box aviso-{nivel}">{resposta.aviso}</div>',
+                    unsafe_allow_html=True
+                )
 
-    # ── Histórico de consultas ────────────────────────────────────────────
-    historico = st.session_state.get("historico", [])
-    if historico:
-        st.markdown("---")
-        with st.expander(f"🕐 Histórico desta sessão ({len(historico)} consultas)"):
-            for item in historico:
-                cor_h, _, _ = _cor_confianca(item["melhor_pct"])
+            if resposta.total_encontrados > 0:
+                filtros_str = ""
+                if resposta.filtros_aplicados:
+                    pares = [f"{k}: {v}" for k, v in resposta.filtros_aplicados.items()]
+                    filtros_str = f" · Filtros: {' | '.join(pares)}"
+
                 st.markdown(f"""
-                <div style='display:flex;justify-content:space-between;
-                            padding:6px 0;border-bottom:1px solid #2a3050;
-                            font-size:0.78rem'>
-                  <span style='color:#e8ecf0'>{item['consulta']}</span>
-                  <span style='font-family:IBM Plex Mono,monospace;color:#8892a4;
-                               font-size:0.7rem;white-space:nowrap;margin-left:12px'>
-                    {item['timestamp']} ·
-                    <span style='color:{cor_h}'>{item['melhor_pct']}%</span> ·
-                    {item['resultados']} res.
-                  </span>
+                <div style='font-family:IBM Plex Mono,monospace;font-size:0.7rem;
+                            color:#8892a4;margin-bottom:18px;letter-spacing:0.06em'>
+                  {resposta.total_encontrados} resultado(s) encontrado(s){filtros_str}
                 </div>
                 """, unsafe_allow_html=True)
+
+                for r in resposta.resultados:
+                    _render_card(r, r.rank)
+
+                with st.expander("📄 Ver resposta completa em JSON"):
+                    st.json(resposta.para_dict())
+
+            else:
+                st.markdown("""
+                <div class="empty-state">
+                  <div class="icon">🔍</div>
+                  <p>NENHUM CASO ENCONTRADO COM OS FILTROS APLICADOS</p>
+                  <p style="margin-top:8px;font-size:0.72rem;color:#4a5568">
+                    Tente remover os filtros ou reformular a descrição do problema.
+                  </p>
+                </div>
+                """, unsafe_allow_html=True)
+
+        # ── Formulário de registro ────────────────────────────────────────
+        if st.session_state.get("mostrar_form"):
+            render_form_registro(assistente)
+
+        # ── Histórico de consultas ────────────────────────────────────────
+        historico = st.session_state.get("historico", [])
+        if historico:
+            st.markdown("---")
+            with st.expander(f"🕐 Histórico desta sessão ({len(historico)} consultas)"):
+                for item in historico:
+                    cor_h, _, _ = _cor_confianca(item["melhor_pct"])
+                    st.markdown(f"""
+                    <div style='display:flex;justify-content:space-between;
+                                padding:6px 0;border-bottom:1px solid #2a3050;
+                                font-size:0.78rem'>
+                      <span style='color:#e8ecf0'>{item['consulta']}</span>
+                      <span style='font-family:IBM Plex Mono,monospace;color:#8892a4;
+                                   font-size:0.7rem;white-space:nowrap;margin-left:12px'>
+                        {item['timestamp']} ·
+                        <span style='color:{cor_h}'>{item['melhor_pct']}%</span> ·
+                        {item['resultados']} res.
+                      </span>
+                    </div>
+                    """, unsafe_allow_html=True)
+
+    with aba_gestor:
+        render_aba_gestor(assistente)
 
 
 if __name__ == "__main__":
